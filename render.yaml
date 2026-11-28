@@ -1,0 +1,28 @@
+# Blueprint de Render (opcional). Para usarlo, este archivo debe estar en la RAÍZ del repositorio.
+# Si el backend está dentro de una subcarpeta del repo, descomenta rootDir o crea el servicio a mano
+# (ver README, sección "Despliegue en Render").
+services:
+  - type: web
+    name: kitsana-backend
+    runtime: node
+    # rootDir: kitsana-backend        # <- carpeta del backend dentro del repo, si aplica
+    plan: free
+    region: ohio                      # usa la región más cercana a tu proyecto de Neon (us-east-2 = Ohio)
+    # devDependencies incluidas: se necesitan para compilar TypeScript
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/v1/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false                   # se pega a mano en el panel (no se guarda en el repo)
+      - key: JWT_SECRET
+        generateValue: true           # Render genera un secreto aleatorio seguro
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: CORS_ORIGIN
+        value: "*"

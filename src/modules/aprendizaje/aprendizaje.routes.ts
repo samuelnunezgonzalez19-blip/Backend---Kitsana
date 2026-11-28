@@ -1,12 +1,18 @@
-import { Router } from "express";
-import { authRequired } from "../../shared/middleware/auth";
-import * as controller from "./aprendizaje.controller";
+import { Router } from 'express';
+import * as aprendizajeController from './aprendizaje.controller';
+import { optionalAuth, requireAuth } from '../../middlewares/auth.middleware';
 
-// Se protege ruta por ruta (este router cuelga de /api/v1 y no debe
-// convertir en 401 las rutas inexistentes).
 const router = Router();
-router.get("/progreso", authRequired, controller.progreso);
-router.get("/ruta-aprendizaje", authRequired, controller.ruta);
-router.post("/lecciones/:id/completar", authRequired, controller.completarLeccion);
-router.get("/ranking/semanal", authRequired, controller.ranking);
+
+router.get('/ruta', optionalAuth, aprendizajeController.getRuta);
+router.get('/progreso', requireAuth, aprendizajeController.getProgreso);
+router.post(
+  '/lecciones/:id/completar',
+  requireAuth,
+  aprendizajeController.postCompletarLeccion
+);
+router.post('/vidas/perder', requireAuth, aprendizajeController.postPerderVida);
+router.post('/vidas/recargar', requireAuth, aprendizajeController.postRecargarVidas);
+router.get('/ranking', optionalAuth, aprendizajeController.getRanking);
+
 export default router;

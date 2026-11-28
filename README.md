@@ -1,147 +1,138 @@
-# KitSana Backend
+# KitSana Backend v2 (`/api/v1`)
 
-API REST de **KitSana**, la app de primeros auxilios con guías paso a paso y ruta de aprendizaje gamificada. Hecha con **Node.js + TypeScript + Express**. No usa base de datos: los datos viven en **arrays en memoria** y se reinician al reiniciar el servidor.
+Backend en **Node.js + TypeScript + Express + PostgreSQL (Neon)** adaptado 100% al esquema `KitSana_Neon.sql` (v1.1) y a las guías de despliegue en Neon.
 
-## Requisitos
+## 1. Requisitos previos
 
-- Node.js 18 o superior
-- npm
+- **Node.js 20+**
+- Proyecto **kitsana** en **Neon** con el script `database/KitSana_Neon.sql` ejecutado en la rama `production` (o `dev`), base de datos `neondb` y usuario `neondb_owner`.
+  - Al ejecutar el script completo en el SQL Editor de Neon (`Run` una sola vez), la última pestaña de resultados debe mostrar **17 filas con ✅**.
 
-## Instalación y ejecución
+## 2. Base de datos en Neon (dos scripts, en este orden)
+
+En el **SQL Editor** de Neon (rama `production`, base `neondb`) ejecuta:
+
+1. `database/KitSana_Neon.sql` → crea las 17 tablas, vistas y disparadores.
+2. `database/KitSana_Neon_datos.sql` → carga el catálogo: **7 técnicas con sus pasos, 10 situaciones, 3 números de emergencia, 4 unidades, 12 lecciones y 3 rivales de ranking**. Es idempotente (se puede repetir sin duplicar) y no toca usuarios ni progreso.
+
+> Sin el segundo script la API responde bien, pero el catálogo y la ruta de aprendizaje salen vacíos.
+
+## 3. Instalación y configuración
 
 ```bash
-git clone <URL_DEL_REPOSITORIO>
-cd kitsana-backend
 npm install
-cp .env.example .env      # opcional: puerto y secreto JWT
-npm run dev               # desarrollo con recarga automática
 ```
 
-Para producción: `npm run build && npm start`. Por defecto escucha en `http://localhost:3000`.
+El archivo `.env` ya viene creado con un `JWT_SECRET` propio. **Solo falta pegar tu `DATABASE_URL`** (Neon > *Connect* > copiar la cadena; debe terminar en `?sslmode=require`). Si la dejas con el valor de ejemplo, el servidor se detiene con un mensaje que lo indica.
 
-### Scripts npm
+> `.env` está en `.gitignore`: **no lo subas a GitHub** (contiene la contraseña de la base de datos).
 
-| Script | Descripción |
-|---|---|
-| `npm run dev` | Servidor con recarga automática (ts-node-dev) |
-| `npm run build` | Compila TypeScript a `dist/` |
-| `npm start` | Ejecuta la versión compilada |
-| `npm run typecheck` | Verifica tipos sin generar archivos |
+### Crear el primer administrador
 
-### Dependencias
+La app registra siempre usuarios normales. Para dar permisos de administrador (panel de situaciones y usuarios) ejecuta en Neon:
 
-- Producción: `express`, `cors`, `jsonwebtoken` (token de sesión), `bcryptjs` (contraseñas cifradas)
-- Desarrollo: `typescript`, `ts-node-dev`, `@types/*`
-
-### Variables de entorno
-
-| Variable | Por defecto | Uso |
-|---|---|---|
-| `PORT` | `3000` | Puerto del servidor |
-| `JWT_SECRET` | secreto de desarrollo | Firma de los tokens (cámbialo fuera de desarrollo) |
-
-## Arquitectura
-
-Organización **por módulos** (feature-first) y por capas dentro de cada módulo:
-
+```sql
+UPDATE usuario SET tipo = 'administrador' WHERE correo = 'tu_correo@ejemplo.com';
 ```
-src/
-├── app.ts                  # Configura Express y monta las rutas
-├── server.ts               # Arranque
-├── config/env.ts           # Variables de entorno
-├── data/                   # "Base de datos" en memoria + datos iniciales
-├── shared/                 # Errores, validación, middlewares (auth, manejo de errores)
-└── modules/
-    ├── auth/               # registro e inicio de sesión
-    ├── guias/              # guías de primeros auxilios
-    ├── perfil/             # perfil de salud y contactos de emergencia
-    └── aprendizaje/        # progreso, ruta, lecciones, ranking
-        ├── *.routes.ts      # define las URLs
-        ├── *.controller.ts  # capa HTTP: lee la petición y responde
-        ├── *.service.ts     # lógica de negocio y validaciones
-        └── *.dto.ts         # tipos de entrada/salida
-```
+(Cierra sesión y vuelve a entrar para que el token incluya el nuevo rol.)
 
-Flujo: `routes → controller → service → data`. Cuando se agregue una base de datos real, solo cambia la capa `data`/`service`.
+## 4. Ejecución
 
-## Endpoints
+- **Desarrollo (recarga automática):**
+  ```bash
+  npm run dev
+  ```
+- **Compilación y producción:**
+  ```bash
+  npm run build
+  npm start
+  ```
 
-Todas las rutas empiezan con `/api/v1`. **Auth = Sí** requiere el header `Authorization: Bearer <token>`.
+## 5. Arquitectura y reglas de negocio alineadas a Neon
 
-### Implementados
+- **IDs con prefijo (`usr-`, `ctc-`, `tec-`, `sit-`, `num-`, `rep-`):** generados directamente por PostgreSQL para compatibilidad total con la app Flutter.
+- **Disparadores en BD aprovechados por la API:**
+  - `usuario_filas_iniciales`: al registrar un usuario, PostgreSQL crea automáticamente sus filas en `perfil_salud` y `progreso_usuario`.
+  - `contacto_max_5`: bloquea la fila del usuario y lanza código `P0422` si supera los 5 contactos de emergencia (la API responde `422 Unprocessable Entity`).
+  - `tecnica_repositorio`, `situacion_repositorio`, `numero_repositorio`: actualizan `repositorio.fecha_actualizacion` automáticamente.
+- **Puntajes y racha en hora de Colombia (`America/Bogota`):**
+  - El XP **no se almacena** en `progreso_usuario`; se calcula dinámicamente desde `leccion_completada` mediante la vista `v_xp_usuario` (`xp`, `xp_hoy`, `xp_semana`, `lecciones_completadas`).
+  - Completar una lección dos veces dispara la restricción de llave primaria compuesta `(usuario_id, leccion_id)` y la API responde `409 Conflict`.
+- **Triaje / Diagnóstico (`POST /api/v1/reportes`):**
+  - La normalización de texto (tildes, mayúsculas, signos) se realiza en `src/shared/text.ts`.
+  - `requiere_emergencia` cumple estrictamente con `gravedad === 'alta'`.
+  - `numerosEmergencia` no se persiste en BD: se deriva en tiempo de respuesta (`leve` -> `[]`; `media`, `alta` o sin coincidencias -> todos los números activos).
+
+## 6. Endpoints principales (`/api/v1`)
 
 | Método | Ruta | Auth | Descripción |
-|---|---|---|---|
-| POST | `/auth/register` | No | Crea una cuenta y devuelve token |
-| POST | `/auth/login` | No | Inicia sesión y devuelve token |
-| GET | `/guias` | No | Lista guías (`?categoria=`, `?q=`) |
-| GET | `/guias/:id` | No | Detalle de una guía con sus pasos |
-| GET | `/perfil` | Sí | Perfil de salud del usuario |
-| PUT | `/perfil` | Sí | Actualiza nombre, edad, alergias, condición médica, grupo sanguíneo |
-| POST | `/perfil/contactos` | Sí | Agrega un contacto de emergencia (máx. 5) |
-| DELETE | `/perfil/contactos/:id` | Sí | Elimina un contacto |
-| GET | `/progreso` | Sí | Racha, XP, vidas y meta diaria |
-| GET | `/ruta-aprendizaje` | Sí | Unidades y lecciones con su estado |
-| POST | `/lecciones/:id/completar` | Sí | Completa una lección y suma XP |
-| GET | `/ranking/semanal` | Sí | Ranking semanal del grupo |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/health` | No | Estado de la API, conexión a Neon y versión del repositorio |
+| `POST` | `/api/v1/auth/registro` | No | Registro de usuario (crea perfil y progreso por trigger) |
+| `POST` | `/api/v1/auth/login` | No | Inicio de sesión y emisión de JWT |
+| `GET` | `/api/v1/auth/me` | Sí | Datos del usuario autenticado |
+| `GET` / `PUT` | `/api/v1/perfil` | Sí | Consulta y actualización de usuario y `perfil_salud` |
+| `GET` / `POST` | `/api/v1/contactos` | Sí | Listado y creación de contactos (máx. 5 -> `422`) |
+| `PUT` / `DELETE` | `/api/v1/contactos/:id` | Sí | Edición y eliminación de contacto de emergencia |
+| `GET` | `/api/v1/repositorio` | No | Versión y `fecha_actualizacion` del catálogo |
+| `GET` | `/api/v1/tecnicas` | No | Catálogo de técnicas (soporta `?categoria=`, `?edad=`, `?urgente=true\|false` y `?q=` búsqueda sin tildes) |
+| `GET` | `/api/v1/tecnicas/:id` | No | Detalle de técnica con pasos filtrables por `?edad=` |
+| `GET` | `/api/v1/situaciones` | No | Situaciones del catálogo con `sintomas[]` |
+| `GET` | `/api/v1/numeros-emergencia` | No | Líneas de emergencia (123, 137, 119) |
+| `POST` | `/api/v1/reportes` | Opcional | Crea reporte y diagnóstico orientativo con triaje |
+| `GET` | `/api/v1/reportes` | Sí | Historial de reportes del usuario autenticado |
+| `GET` | `/api/v1/reportes/:id` | Opcional | Detalle de reporte + diagnóstico + números derivados |
+| `GET` | `/api/v1/aprendizaje/ruta` | Opcional | Unidades y lecciones (marca completadas si hay token) |
+| `GET` | `/api/v1/aprendizaje/progreso` | Sí | Racha, vidas y XP derivado desde `v_xp_usuario` |
+| `POST` | `/api/v1/aprendizaje/lecciones/:id/completar` | Sí | Registra lección completada (`409` si ya fue completada) |
+| `POST` | `/api/v1/aprendizaje/vidas/perder` | Sí | Descuenta 1 vida (mínimo 0) |
+| `POST` | `/api/v1/aprendizaje/vidas/recargar` | Sí | Restaura vidas (hasta 5) |
+| `GET` | `/api/v1/aprendizaje/ranking` | Opcional | Tabla semanal combinando `v_xp_usuario` y `ranking_rival_demo` |
+| `POST` / `PUT` / `DELETE` | `/api/v1/situaciones[/:id]` | Admin | Alta, edición y baja de situaciones del triaje |
+| `GET` | `/api/v1/usuarios` | Admin | Listado de usuarios (`?limit=`) |
+| `PATCH` | `/api/v1/usuarios/:id/estado` | Admin | Activa o desactiva una cuenta (`{ "activo": true\|false }`) |
 
-### Solo documentados (no implementados en esta entrega)
+> Formato de respuesta: `{ "ok": true, ... }` y, en error, `{ "ok": false, "error": { "code", "message" } }`.
 
-| Método | Ruta | Auth | Motivo |
-|---|---|---|---|
-| POST | `/auth/recuperar-contrasena` | No | Requiere un servicio de envío de correo |
-| GET | `/logros` | Sí | Pendiente de definir las reglas de las insignias |
-| POST | `/emergencias/ubicacion` | Sí | Requiere un proveedor de SMS/notificaciones |
+## 7. Despliegue en Render
 
-El detalle completo (params, body, respuestas) está en el documento de inventario de endpoints.
+**Antes de empezar:** la base de Neon ya debe tener cargados `KitSana_Neon.sql` y `KitSana_Neon_datos.sql`, y el código del backend debe estar en un repositorio de GitHub (sin el `.env`, que ya está en `.gitignore`).
 
-## Ejemplos con curl
+1. En [render.com](https://render.com): **New + > Web Service** y conecta el repositorio.
+2. Configura el servicio:
 
+| Campo | Valor |
+| :--- | :--- |
+| Root Directory | La carpeta del backend dentro del repo (déjalo vacío si el `package.json` está en la raíz) |
+| Runtime | Node |
+| Build Command | `npm install --include=dev && npm run build` |
+| Start Command | `npm start` |
+| Instance Type | Free |
+| Region | Ohio (US East), la más cercana a Neon `us-east-2` |
+| Health Check Path | `/api/v1/health` |
+
+   > El build necesita `--include=dev` porque `typescript` está en devDependencies y Render pone `NODE_ENV=production`.
+
+3. En **Environment** agrega las variables:
+
+| Variable | Valor |
+| :--- | :--- |
+| `DATABASE_URL` | La cadena de Neon (termina en `?sslmode=require`) |
+| `JWT_SECRET` | Uno nuevo y distinto al local: `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"` |
+| `NODE_ENV` | `production` |
+| `NODE_VERSION` | `22` |
+| `CORS_ORIGIN` | `*` |
+
+   En producción el servidor se niega a arrancar si `JWT_SECRET` falta o tiene menos de 32 caracteres.
+
+4. Pulsa **Create Web Service**. Cuando termine, abre `https://TU-SERVICIO.onrender.com/api/v1/health`: debe responder `ok: true`.
+
+> Alternativa: el archivo `render.yaml` es un *Blueprint* que declara todo lo anterior (debe estar en la raíz del repositorio). `DATABASE_URL` se pega a mano en el panel y `JWT_SECRET` lo genera Render.
+
+### Plan gratuito: servidor dormido
+Render Free duerme el servicio tras ~15 minutos sin tráfico; la primera petición tarda de 30 a 60 segundos. La app ya espera hasta 40 s y "despierta" el servidor al abrirse. Para una demostración, abre la app unos minutos antes o configura un monitor gratuito (por ejemplo UptimeRobot) que consulte `/api/v1/health` cada 5 minutos.
+
+### Generar el APK apuntando a Render
 ```bash
-# Registro
-curl -X POST http://localhost:3000/api/v1/auth/register \
-  -H "Content-Type: application/json" \
-  -d '{"nombre":"Ana M.","correo":"ana@test.com","contrasena":"secreto123"}'
-
-# Login (guarda el token de la respuesta)
-curl -X POST http://localhost:3000/api/v1/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"correo":"ana@test.com","contrasena":"secreto123"}'
-
-# Guías (públicas)
-curl "http://localhost:3000/api/v1/guias?categoria=cardiovascular"
-curl http://localhost:3000/api/v1/guias/rcp-adulto
-
-# Rutas protegidas: reemplaza TOKEN
-curl -H "Authorization: Bearer TOKEN" http://localhost:3000/api/v1/perfil
-
-curl -X PUT http://localhost:3000/api/v1/perfil \
-  -H "Authorization: Bearer TOKEN" -H "Content-Type: application/json" \
-  -d '{"edad":18,"grupoSanguineo":"O+","alergias":"Penicilina"}'
-
-curl -X POST http://localhost:3000/api/v1/perfil/contactos \
-  -H "Authorization: Bearer TOKEN" -H "Content-Type: application/json" \
-  -d '{"nombre":"Mamá","telefono":"+573001234567","relacion":"madre"}'
-
-curl -H "Authorization: Bearer TOKEN" http://localhost:3000/api/v1/ruta-aprendizaje
-curl -X POST -H "Authorization: Bearer TOKEN" http://localhost:3000/api/v1/lecciones/u1-l1/completar
-curl -H "Authorization: Bearer TOKEN" http://localhost:3000/api/v1/ranking/semanal
+flutter build apk --release --dart-define=API_URL=https://TU-SERVICIO.onrender.com/api/v1
 ```
-
-## Formato de errores
-
-```json
-{ "error": "Datos de registro inválidos", "detalle": ["correo no tiene un formato válido"] }
-```
-
-Códigos usados: `400` datos inválidos, `401` sin token o credenciales incorrectas, `403` lección bloqueada, `404` no encontrado, `409` conflicto (correo repetido, lección ya completada), `500` error interno.
-
-## Colección de Postman
-
-`postman/kitsana.postman_collection.json` incluye todos los requests (implementados y documentados). Impórtala con **Import** en Postman. El request *Login* guarda el token automáticamente en la variable `token`, que usan los demás requests protegidos. Variable `baseUrl`: `http://localhost:3000`.
-
-## Limitaciones conocidas
-
-- Los datos se pierden al reiniciar el servidor (por diseño del taller).
-- El ranking usa rivales de ejemplo y no reinicia el XP semanal automáticamente.
-- No hay limitación de intentos de login ni renovación de tokens.

@@ -1,18 +1,37 @@
-import { NextFunction, Request, Response } from "express";
-import * as service from "./auth.service";
+import { NextFunction, Request, Response } from 'express';
+import * as authService from './auth.service';
 
-export async function registrar(req: Request, res: Response, next: NextFunction) {
+export async function register(req: Request, res: Response, next: NextFunction) {
   try {
-    res.status(201).json(await service.registrar(req.body));
-  } catch (e) {
-    next(e);
+    const data = await authService.registrarUsuario({
+      nombre: req.body.nombre,
+      correo: req.body.correo,
+      password: req.body.password,
+      conocimientoMedico: req.body.conocimientoMedico ?? req.body.conocimiento_medico,
+    });
+    res.status(201).json({ ok: true, ...data });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function iniciarSesion(req: Request, res: Response, next: NextFunction) {
+export async function login(req: Request, res: Response, next: NextFunction) {
   try {
-    res.status(200).json(await service.iniciarSesion(req.body));
-  } catch (e) {
-    next(e);
+    const data = await authService.iniciarSesion({
+      correo: req.body.correo,
+      password: req.body.password,
+    });
+    res.json({ ok: true, ...data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function me(req: Request, res: Response, next: NextFunction) {
+  try {
+    const usuario = await authService.obtenerUsuarioActual(req.user!.id);
+    res.json({ ok: true, usuario });
+  } catch (error) {
+    next(error);
   }
 }
